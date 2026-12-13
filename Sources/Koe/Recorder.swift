@@ -1,13 +1,10 @@
 import AVFoundation
 import KoeCore
 
-/// マイク入力を 16kHz・モノラル・Float32 で溜める。
+/// マイク入力を取り込み、バッファを順に渡す。
 final class Recorder {
-    static let sampleRate: Double = 16000
-
     private let engine = AVAudioEngine()
     private let lock = NSLock()
-    private var samples: [Float] = []
     private var latestLevel: Float = 0
 
     /// 直近バッファの入力レベル（0...1）。
@@ -21,47 +18,21 @@ final class Recorder {
         await AVCaptureDevice.requestAccess(for: .audio)
     }
 
-    func start() throws {
+    /// `onBuffer` は音声スレッドから呼ばれる。
+    func start(onBuffer: @escaping (AVAudioPCMBuffer) -> Void) throws {
         let input = engine.inputNode
-        let inputFormat = input.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0,
-              let outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: inputFormat, to: outputFormat)
-        else {
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
             throw KoeError("マイクを開けません（入力デバイスを確認してください）")
         }
+        setLevel(0)
 
-        lock.lock()
-        samples = []
-        latestLevel = 0
-        lock.unlock()
-
-        let ratio = Self.sampleRate / inputFormat.sampleRate
-        input.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
-            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 16
-            guard let self, let converted = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else { return }
-
-            var fed = false
-            var error: NSError?
-            converter.convert(to: converted, error: &error) { _, status in
-                if fed {
-                    status.pointee = .noDataNow
-                    return nil
-                }
-                fed = true
-                status.pointee = .haveData
-                return buffer
-            }
-            guard error == nil, let channel = converted.floatChannelData?[0] else { return }
-
-            let chunk = UnsafeBufferPointer(start: channel, count: Int(converted.frameLength))
-            guard !chunk.isEmpty else { return }
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+            onBuffer(buffer)
+            guard let self, let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
+            let chunk = UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))
             let rms = (chunk.reduce(Float(0)) { $0 + $1 * $1 } / Float(chunk.count)).squareRoot()
-
-            self.lock.lock()
-            self.samples.append(contentsOf: chunk)
-            self.latestLevel = AudioLevel.normalized(rms: rms)
-            self.lock.unlock()
+            self.setLevel(AudioLevel.normalized(rms: rms))
         }
 
         do {
@@ -73,16 +44,16 @@ final class Recorder {
         }
     }
 
-    /// 録音を止めて、溜めた音声を返す。
-    func stop() -> [Float] {
+    func stop() {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        setLevel(0)
+    }
+
+    private func setLevel(_ value: Float) {
         lock.lock()
-        defer { lock.unlock() }
-        let result = samples
-        samples = []
-        latestLevel = 0
-        return result
+        latestLevel = value
+        lock.unlock()
     }
 }
 

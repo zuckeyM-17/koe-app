@@ -17,10 +17,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let menu = NSMenu()
     private let hud = HUD()
     private let recorder = Recorder()
-    private let whisper = WhisperServer()
+    private let transcriber = Transcriber()
 
     private var pushToTalk = PushToTalk()
     private var activeMode: Mode = .plain
+    private var activeDictionary = TermDictionary(terms: [])
+    private var partialText = ""
     private var isProcessing = false
     private var history = History()
     private var levelTimer: Timer?
@@ -42,25 +44,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
         setIcon("mic")
 
-        whisper.onStateChange = { [weak self] state in
-            guard let self else { return }
-            switch state {
-            case .ready: self.hud.flash("Koe の準備ができました（\(Mode.plain.hotKeyLabel) で音声入力）", seconds: 2.5)
-            case let .failed(message): self.hud.flash(message, seconds: 6)
-            case .starting: break
-            }
-        }
-        whisper.start(supportDirectory: supportDirectory)
-
         registerHotKey(.plain, id: 1, modifiers: controlKey | optionKey)
         registerHotKey(.markdown, id: 2, modifiers: controlKey | optionKey | shiftKey)
 
         Paster.requestAccessibility()
-        Task { _ = await Recorder.requestPermission() }
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        whisper.stop()
+        Task {
+            _ = await Recorder.requestPermission()
+            _ = await Transcriber.requestAuthorization()
+            if let reason = reasonRecordingIsUnavailable() {
+                hud.flash(reason, seconds: 6)
+            } else {
+                hud.flash("Koe の準備ができました（\(Mode.plain.hotKeyLabel) で音声入力）", seconds: 2.5)
+            }
+        }
     }
 
     private func registerHotKey(_ mode: Mode, id: UInt32, modifiers: Int) {
@@ -91,15 +87,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hud.flash(reason, seconds: 3)
             return
         }
+        let dictionary = TermDictionary(text: (try? String(contentsOf: dictionaryURL, encoding: .utf8)) ?? "")
         do {
-            try recorder.start()
+            let request = try transcriber.start(terms: dictionary.terms) { [weak self] text in
+                self?.partialText = text
+            }
+            try recorder.start { request.append($0) }
         } catch {
+            transcriber.cancel() // 認識だけ始まっていた場合に止める
             pushToTalk.reset()
             hud.flash(error.localizedDescription, seconds: 3)
             return
         }
 
         activeMode = mode
+        activeDictionary = dictionary
+        partialText = ""
         setIcon("mic.fill")
         updateRecordingHUD()
         levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -109,11 +112,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func reasonRecordingIsUnavailable() -> String? {
         if isProcessing { return "前の入力を処理中です" }
-        switch whisper.state {
-        case .starting: return "モデルを読み込み中です。少し待ってください"
-        case let .failed(message): return message
-        case .ready: break
-        }
+        if let reason = transcriber.unavailableReason { return reason }
         let microphone = AVCaptureDevice.authorizationStatus(for: .audio)
         if microphone == .denied || microphone == .restricted {
             return "マイクが許可されていません（システム設定 > プライバシーとセキュリティ > マイク）"
@@ -122,30 +121,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateRecordingHUD() {
-        hud.show("● \(activeMode.title)  \(AudioLevel.meter(level: recorder.level))")
+        // 認識の途中経過を、末尾だけ見せる
+        let tail = partialText.isEmpty ? "" : "  " + String(partialText.suffix(24))
+        hud.show("● \(activeMode.title)  \(AudioLevel.meter(level: recorder.level))\(tail)")
     }
 
     private func finishRecording() {
         levelTimer?.invalidate()
         levelTimer = nil
-        let samples = recorder.stop()
+        recorder.stop()
         let mode = activeMode
-        setIcon("mic")
-
-        guard Double(samples.count) / Recorder.sampleRate >= 0.4 else {
-            hud.flash("短すぎて認識できませんでした")
-            return
-        }
-        // 無音を Whisper に渡すと、話していない定型文を作ることがあるので先に弾く
-        guard samples.contains(where: { abs($0) > 0.01 }) else {
-            hud.flash("音声を検出できませんでした（マイクを確認してください）", seconds: 3)
-            return
-        }
+        let dictionary = activeDictionary
 
         isProcessing = true
         setIcon("ellipsis.circle")
         Task {
-            await process(samples: samples, mode: mode)
+            await process(mode: mode, dictionary: dictionary)
             isProcessing = false
             setIcon("mic")
         }
@@ -153,18 +144,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - 認識と出力
 
-    private func process(samples: [Float], mode: Mode) async {
-        let dictionary = TermDictionary(text: (try? String(contentsOf: dictionaryURL, encoding: .utf8)) ?? "")
-
+    private func process(mode: Mode, dictionary: TermDictionary) async {
         hud.show("認識中…")
-        let transcript: String
-        do {
-            transcript = try await whisper.transcribe(samples: samples, prompt: dictionary.whisperPrompt)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        } catch {
-            hud.flash("認識に失敗しました: \(error.localizedDescription)", seconds: 4)
-            return
-        }
+        let transcript = await transcriber.finish()
         guard !transcript.isEmpty else {
             hud.flash("聞き取れませんでした")
             return
@@ -200,13 +182,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
 
-        let status: String
-        switch whisper.state {
-        case .starting: status = "モデルを読み込み中…"
-        case .ready: status = "準備完了"
-        case let .failed(message): status = "⚠︎ \(message)"
-        }
-        menu.addItem(disabled(status))
+        menu.addItem(disabled(reasonRecordingIsUnavailable().map { "⚠︎ \($0)" } ?? "準備完了"))
         menu.addItem(.separator())
 
         for mode in [Mode.plain, .markdown] {

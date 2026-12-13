@@ -21,11 +21,6 @@ public struct TermDictionary: Equatable {
         terms = result
     }
 
-    /// Whisper に事前文脈（initial_prompt）として渡すヒント。辞書が空なら nil。
-    public var whisperPrompt: String? {
-        terms.isEmpty ? nil : terms.joined(separator: "、")
-    }
-
     public static let template = """
     # Koe の辞書: 認識させたい固有名詞や専門用語を 1 行に 1 語ずつ書きます。
     # `#` から行末まではコメントです。保存すると次の録音から反映されます。

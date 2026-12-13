@@ -6,16 +6,15 @@ final class TermDictionaryTests: XCTestCase {
         let dict = TermDictionary(text: """
         # コメント
         Teachme Biz
-          WhisperKit   # 行末コメント
+          Datadog   # 行末コメント
 
         Teachme Biz
         """)
-        XCTAssertEqual(dict.terms, ["Teachme Biz", "WhisperKit"])
-        XCTAssertEqual(dict.whisperPrompt, "Teachme Biz、WhisperKit")
+        XCTAssertEqual(dict.terms, ["Teachme Biz", "Datadog"])
     }
 
-    func testEmptyDictionaryHasNoPrompt() {
-        XCTAssertNil(TermDictionary(text: "# だけ\n\n").whisperPrompt)
+    func testCommentOnlyTextAndTemplateHaveNoTerms() {
+        XCTAssertEqual(TermDictionary(text: "# だけ\n\n").terms, [])
         XCTAssertEqual(TermDictionary(text: TermDictionary.template).terms, [])
     }
 }
@@ -104,33 +103,53 @@ final class ClaudeCLITests: XCTestCase {
     }
 }
 
-final class WhisperProtocolTests: XCTestCase {
-    func testRequestIsOneJSONLine() throws {
-        let data = try WhisperProtocol.request(audioPath: "/tmp/a.f32", prompt: "Koe、Slack")
-        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"{"audio":"\/tmp\/a.f32","prompt":"Koe、Slack"}"# + "\n")
+final class TranscriptAccumulatorTests: XCTestCase {
+    func testPartialResultsReplaceEachOther() {
+        var acc = TranscriptAccumulator()
+        acc.update(text: "こん", endsSegment: false)
+        acc.update(text: "こんにちは", endsSegment: false)
+        XCTAssertEqual(acc.text, "こんにちは")
     }
 
-    func testRequestOmitsEmptyPrompt() throws {
-        for prompt in [nil, ""] as [String?] {
-            let data = try WhisperProtocol.request(audioPath: "a", prompt: prompt)
-            XCTAssertEqual(String(decoding: data, as: UTF8.self), #"{"audio":"a"}"# + "\n")
-        }
+    func testSegmentsThatRestartFromEmptyAreJoined() {
+        var acc = TranscriptAccumulator()
+        acc.update(text: "一つ目です。", endsSegment: false)
+        acc.update(text: "一つ目です。", endsSegment: true)
+        acc.update(text: "二つ", endsSegment: false)
+        XCTAssertEqual(acc.text, "一つ目です。二つ")
+        acc.update(text: "二つ目です。", endsSegment: true)
+        XCTAssertEqual(acc.text, "一つ目です。二つ目です。")
     }
 
-    func testParsesReplies() {
-        XCTAssertEqual(WhisperProtocol.parse(line: #"{"ready": true}"#), .ready)
-        XCTAssertEqual(WhisperProtocol.parse(line: #"{"text": "こんにちは"}"#), .text("こんにちは"))
-        XCTAssertEqual(WhisperProtocol.parse(line: #"{"error": "だめ"}"#), .error("だめ"))
+    func testCumulativeResultsAreNotDuplicated() {
+        var acc = TranscriptAccumulator()
+        acc.update(text: "一つ目です。", endsSegment: true)
+        acc.update(text: "一つ目です。二つ", endsSegment: false)
+        XCTAssertEqual(acc.text, "一つ目です。二つ")
+        acc.update(text: "一つ目です。二つ目です。", endsSegment: true)
+        XCTAssertEqual(acc.text, "一つ目です。二つ目です。")
     }
 
-    func testIgnoresLinesThatAreNotReplies() {
-        XCTAssertNil(WhisperProtocol.parse(line: "Fetching 4 files: 100%"))
-        XCTAssertNil(WhisperProtocol.parse(line: #"{"ready": false}"#))
-        XCTAssertNil(WhisperProtocol.parse(line: "[1, 2]"))
+    func testRepeatedFinalResultIsIgnored() {
+        var acc = TranscriptAccumulator()
+        acc.update(text: "以上です。", endsSegment: true)
+        acc.update(text: "以上です。", endsSegment: true)
+        XCTAssertEqual(acc.text, "以上です。")
     }
 
-    func testPythonPathPointsAtUvToolEnvironment() {
-        XCTAssertEqual(WhisperProtocol.pythonPath(home: "/Users/x"), "/Users/x/.local/share/uv/tools/mlx-whisper/bin/python")
+    func testSameSentenceSpokenTwiceIsKept() {
+        var acc = TranscriptAccumulator()
+        acc.update(text: "はい。", endsSegment: true)
+        acc.update(text: "はい", endsSegment: false)
+        acc.update(text: "はい。", endsSegment: true)
+        XCTAssertEqual(acc.text, "はい。はい。")
+    }
+
+    func testEmptyResultsLeaveTextEmpty() {
+        var acc = TranscriptAccumulator()
+        XCTAssertEqual(acc.text, "")
+        acc.update(text: "", endsSegment: true)
+        XCTAssertEqual(acc.text, "")
     }
 }
 
