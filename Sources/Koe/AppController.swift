@@ -1,51 +1,55 @@
 import AppKit
 import AVFoundation
-import Carbon.HIToolbox
 import KoeCore
 
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    enum Mode {
-        case plain    // 書き起こしをそのまま貼り付ける
-        case markdown // LLM で Markdown に整理してから貼り付ける
-
-        var hotKeyLabel: String { self == .plain ? "⌃⌥Space" : "⌃⌥⇧Space" }
-        var title: String { self == .plain ? "音声入力" : "Markdown まとめ" }
-    }
-
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
     private let hud = HUD()
     private let recorder = Recorder()
     private let transcriber = Transcriber()
+    private let state: AppState
+    private let settingsWindow: SettingsWindowController
 
-    private var pushToTalk = PushToTalk()
-    private var activeMode: Mode = .plain
+    private var toggle = RecordToggle()
     private var activeDictionary = TermDictionary(terms: [])
     private var partialText = ""
     private var isProcessing = false
-    private var history = History()
     private var levelTimer: Timer?
-    private var unregisteredHotKeys: [Mode] = []
+    private static let cursor = "▍"
+    private static let mainHotKeyID: UInt32 = 1
+    private static let cancelHotKeyID: UInt32 = 100
+    private static let markdownHotKeyID: UInt32 = 101
+    private static let escapeKeyCode = 53
+    private static let tabKeyCode = 48
 
-    private let supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Koe", isDirectory: true)
-    private var dictionaryURL: URL { supportDirectory.appendingPathComponent("dictionary.txt") }
+    override init() {
+        let supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Koe", isDirectory: true)
+        state = AppState(supportDirectory: supportDirectory)
+        settingsWindow = SettingsWindowController(state: state)
+        super.init()
+    }
 
-    // MARK: - 起動と終了
+    // MARK: - 起動
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        try? FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
-        if !FileManager.default.fileExists(atPath: dictionaryURL.path) {
-            try? TermDictionary.template.write(to: dictionaryURL, atomically: true, encoding: .utf8)
-        }
-
+        NSApp.mainMenu = Self.makeMainMenu()
         menu.delegate = self
         statusItem.menu = menu
         setIcon("mic")
 
-        registerHotKey(.plain, id: 1, modifiers: controlKey | optionKey)
-        registerHotKey(.markdown, id: 2, modifiers: controlKey | optionKey | shiftKey)
+        state.onHotKeysChanged = { [weak self] in self?.registerHotKeys() }
+        state.onHotKeyCaptureChanged = { [weak self] isCapturing in
+            if isCapturing {
+                self?.cancelRecording()
+                HotKeys.shared.unregisterAll()
+            } else {
+                self?.registerHotKeys()
+            }
+        }
+        registerHotKeys()
 
         Paster.requestAccessibility()
         Task {
@@ -54,56 +58,103 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let reason = reasonRecordingIsUnavailable() {
                 hud.flash(reason, seconds: 6)
             } else {
-                hud.flash("Koe の準備ができました（\(Mode.plain.hotKeyLabel) で音声入力）", seconds: 2.5)
+                transcriber.warmUp()
+                hud.flash("Koe の準備ができました（\(state.hotKey.displayString) で音声入力）", seconds: 2.5)
             }
         }
     }
 
-    private func registerHotKey(_ mode: Mode, id: UInt32, modifiers: Int) {
-        let registered = HotKeys.shared.register(id: id, keyCode: kVK_Space, modifiers: modifiers) { [weak self] pressed in
-            self?.handleHotKey(mode, pressed: pressed)
-        }
-        if !registered { unregisteredHotKeys.append(mode) }
+    /// メニューバーには出ないが、設定画面の入力欄で ⌘C / ⌘V / ⌘W などを効かせるために必要。
+    private static func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+
+        let appItem = NSMenuItem()
+        appItem.submenu = NSMenu()
+        appItem.submenu?.addItem(withTitle: "Koe を終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "編集")
+        edit.addItem(withTitle: "取り消す", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "カット", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "コピー", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "ペースト", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "すべてを選択", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
+
+        let windowItem = NSMenuItem()
+        let window = NSMenu(title: "ウインドウ")
+        window.addItem(withTitle: "閉じる", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowItem.submenu = window
+        main.addItem(windowItem)
+        return main
     }
 
     // MARK: - ホットキー
 
-    private func handleHotKey(_ mode: Mode, pressed: Bool) {
-        let now = ProcessInfo.processInfo.systemUptime
-        // 録音中は、録音を始めたほうのキーだけを受け付ける
-        if pushToTalk.isRecording, mode != activeMode { return }
+    private func registerHotKeys() {
+        let spec = state.hotKey
+        let registered = HotKeys.shared.register(id: Self.mainHotKeyID, keyCode: spec.keyCode, modifiers: spec.modifiers) { [weak self] pressed in
+            self?.handleHotKey(pressed: pressed)
+        }
+        state.hotKeyFailed = !registered
+    }
 
-        let action = pressed ? pushToTalk.keyDown(at: now) : pushToTalk.keyUp(at: now)
-        switch action {
-        case .start: beginRecording(mode)
-        case .stop: finishRecording()
+    private func handleHotKey(pressed: Bool) {
+        guard pressed else {
+            toggle.keyUp()
+            return
+        }
+        switch toggle.keyDown() {
+        case .start: beginRecording()
+        case .stop: finishRecording(.plain)
         case .none: break
         }
     }
 
-    private func beginRecording(_ mode: Mode) {
+    /// 録音中のキーやボタンから確定する。
+    private func finishFromRecordingControl(_ mode: Mode) {
+        guard toggle.isRecording else { return }
+        toggle.reset()
+        finishRecording(mode)
+    }
+
+    // MARK: - 録音
+
+    private func beginRecording() {
         if let reason = reasonRecordingIsUnavailable() {
-            pushToTalk.reset()
+            toggle.reset()
             hud.flash(reason, seconds: 3)
             return
         }
-        let dictionary = TermDictionary(text: (try? String(contentsOf: dictionaryURL, encoding: .utf8)) ?? "")
+        let dictionary = state.dictionary
+        // マイクが動き出すまでに間があるので、話してよい状態になる前はそう表示する
+        hud.show("準備中…")
+        let startedAt = ProcessInfo.processInfo.systemUptime
         do {
-            let request = try transcriber.start(terms: dictionary.terms) { [weak self] text in
+            let feed = try transcriber.start(terms: dictionary.terms) { [weak self] text in
                 self?.partialText = text
             }
-            try recorder.start { request.append($0) }
+            try recorder.start { feed.append($0) }
         } catch {
             transcriber.cancel() // 認識だけ始まっていた場合に止める
-            pushToTalk.reset()
+            toggle.reset()
             hud.flash(error.localizedDescription, seconds: 3)
             return
         }
 
-        activeMode = mode
+        NSLog("Koe: 録音開始まで %.0f ms", (ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
         activeDictionary = dictionary
         partialText = ""
         setIcon("mic.fill")
+        // 録音中だけ esc を取りやめ、Tab を Markdown での確定に使う。その間、他のアプリにはこの 2 つのキーが届かない
+        HotKeys.shared.register(id: Self.cancelHotKeyID, keyCode: Self.escapeKeyCode, modifiers: 0) { [weak self] pressed in
+            if pressed { self?.cancelRecording() }
+        }
+        HotKeys.shared.register(id: Self.markdownHotKeyID, keyCode: Self.tabKeyCode, modifiers: 0) { [weak self] pressed in
+            if pressed { self?.finishFromRecordingControl(.markdown) }
+        }
         updateRecordingHUD()
         levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateRecordingHUD() }
@@ -121,16 +172,40 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateRecordingHUD() {
-        // 認識の途中経過を、末尾だけ見せる
-        let tail = partialText.isEmpty ? "" : "  " + String(partialText.suffix(24))
-        hud.show("● \(activeMode.title)  \(AudioLevel.meter(level: recorder.level))\(tail)")
+        // 末尾に入力位置の印を付ける。改行した直後でも、次の行で待っていることが見える
+        hud.show(
+            "● 録音中  \(AudioLevel.meter(level: recorder.level))",
+            body: applyingVoiceCommands(partialText) + Self.cursor,
+            actions: [
+                HUD.Action(title: "Markdown（Tab）") { [weak self] in self?.finishFromRecordingControl(.markdown) },
+            ]
+        )
     }
 
-    private func finishRecording() {
+    private func applyingVoiceCommands(_ text: String) -> String {
+        state.voiceCommandsEnabled ? VoiceCommands.apply(to: text) : text
+    }
+
+    /// 録音を捨てる。貼り付けも履歴への記録もしない。
+    private func cancelRecording() {
+        guard toggle.isRecording else { return }
+        stopCapturing()
+        transcriber.cancel()
+        toggle.reset()
+        setIcon("mic")
+        hud.flash("取りやめました")
+    }
+
+    private func stopCapturing() {
+        HotKeys.shared.unregister(id: Self.cancelHotKeyID)
+        HotKeys.shared.unregister(id: Self.markdownHotKeyID)
         levelTimer?.invalidate()
         levelTimer = nil
         recorder.stop()
-        let mode = activeMode
+    }
+
+    private func finishRecording(_ mode: Mode) {
+        stopCapturing()
         let dictionary = activeDictionary
 
         isProcessing = true
@@ -145,26 +220,35 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - 認識と出力
 
     private func process(mode: Mode, dictionary: TermDictionary) async {
-        hud.show("認識中…")
-        let transcript = await transcriber.finish()
-        guard !transcript.isEmpty else {
+        hud.show("認識中…", body: applyingVoiceCommands(partialText))
+        let transcript: String
+        switch await transcriber.finish() {
+        case let .text(text):
+            transcript = applyingVoiceCommands(text)
+        case .nothingHeard:
             hud.flash("聞き取れませんでした")
+            return
+        case let .failed(message):
+            hud.flash(message, seconds: 4)
             return
         }
 
         var text = transcript
         var notice: String?
         if mode == .markdown {
-            hud.show("Markdown に整理中…")
+            hud.show("Markdown に整理中…", body: transcript)
             do {
                 text = try await MarkdownFormatter.format(transcript: transcript, terms: dictionary.terms)
+                // 内容は記録しない。どの段階で文が減ったかを後から切り分けるための文字数だけ残す
+                NSLog("Koe: Markdown 整理 %ld 文字 → %ld 文字", transcript.count, text.count)
             } catch {
+                NSLog("Koe: Markdown 整理に失敗 %@", error.localizedDescription)
                 notice = "整理に失敗したため書き起こしのまま出力しました: \(error.localizedDescription)"
             }
         }
 
         Paster.copy(text)
-        history.add(text)
+        state.addHistory(text)
         let pasted = Paster.paste()
         if let notice {
             hud.flash(notice, seconds: 5)
@@ -185,26 +269,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(disabled(reasonRecordingIsUnavailable().map { "⚠︎ \($0)" } ?? "準備完了"))
         menu.addItem(.separator())
 
-        for mode in [Mode.plain, .markdown] {
-            let suffix = unregisteredHotKeys.contains(mode) ? "（登録できません。他のアプリと重複）" : ""
-            menu.addItem(disabled("\(mode.hotKeyLabel)  \(mode.title)\(suffix)"))
-        }
-        menu.addItem(disabled("長押しで話す ／ 短く押すと押し直すまで録音"))
+        let suffix = state.hotKeyFailed ? "（登録できません。重複しています）" : ""
+        menu.addItem(disabled("\(state.hotKey.displayString)  音声入力の開始と確定\(suffix)"))
+        menu.addItem(disabled("録音中: Tab で Markdown にまとめて確定 ／ esc で取りやめ"))
         menu.addItem(.separator())
 
+        let recent = state.history.entries.prefix(10)
         let historyItem = NSMenuItem(title: "履歴からコピー", action: nil, keyEquivalent: "")
         let historyMenu = NSMenu()
-        for entry in history.entries {
-            let item = NSMenuItem(title: History.menuTitle(for: entry), action: #selector(copyHistoryEntry(_:)), keyEquivalent: "")
+        for entry in recent {
+            let item = NSMenuItem(title: History.menuTitle(for: entry.text), action: #selector(copyHistoryEntry(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = entry
+            item.representedObject = entry.text
             historyMenu.addItem(item)
         }
         historyItem.submenu = historyMenu
-        historyItem.isEnabled = !history.entries.isEmpty
+        historyItem.isEnabled = !recent.isEmpty
         menu.addItem(historyItem)
-
-        menu.addItem(action("辞書を編集…", #selector(openDictionary)))
+        menu.addItem(action("履歴を見る…", #selector(openHistory)))
+        menu.addItem(action("設定…", #selector(openSettings), key: ","))
         if !Paster.canPaste {
             menu.addItem(action("自動貼り付けを許可…（アクセシビリティ）", #selector(openAccessibilitySettings)))
         }
@@ -218,8 +301,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    private func action(_ title: String, _ selector: Selector) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+    private func action(_ title: String, _ selector: Selector, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: selector, keyEquivalent: key)
         item.target = self
         return item
     }
@@ -230,8 +313,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hud.flash("✓ コピーしました")
     }
 
-    @objc private func openDictionary() {
-        NSWorkspace.shared.open(dictionaryURL)
+    @objc private func openHistory() {
+        settingsWindow.show(tab: .history)
+    }
+
+    @objc private func openSettings() {
+        settingsWindow.show(tab: .dictionary)
     }
 
     @objc private func openAccessibilitySettings() {

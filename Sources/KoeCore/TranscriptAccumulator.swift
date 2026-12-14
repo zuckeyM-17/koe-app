@@ -10,8 +10,13 @@ public struct TranscriptAccumulator: Equatable {
 
     public init() {}
 
+    /// 前後の空白は落とすが、末尾の改行は残す。
+    /// 認識器は「改行」という発話を改行文字にして返すことがあり、削ると改行した直後にそれが見えなくなる。
     public var text: String {
-        (committed.joined() + current).trimmingCharacters(in: .whitespacesAndNewlines)
+        let joined = committed.joined() + current
+        let start = joined.firstIndex { !$0.isWhitespace } ?? joined.endIndex
+        let end = joined.lastIndex { !$0.isWhitespace || $0.isNewline }.map { joined.index(after: $0) } ?? start
+        return start < end ? String(joined[start..<end]) : ""
     }
 
     /// - Parameters:
@@ -24,6 +29,13 @@ public struct TranscriptAccumulator: Equatable {
             committed = []
         }
 
+        // 間が空くと、区間の確定を知らせないまま、次の結果を空から始めることがある。
+        // そのまま置き換えるとそれまでの文が消えるので、仕切り直しと判断したら確定に回す
+        if Self.looksLikeRestart(from: current, to: text) {
+            committed.append(current)
+            current = ""
+        }
+
         guard endsSegment else {
             current = text
             return
@@ -34,5 +46,12 @@ public struct TranscriptAccumulator: Equatable {
             committed.append(text)
         }
         current = ""
+    }
+
+    /// 認識の言い直しは、書き出しを保ったまま伸び縮みする。
+    /// ある程度の長さがあった文が、書き出しの違う半分以下の文に変わったら、新しい区間の始まりと見なす。
+    static func looksLikeRestart(from previous: String, to next: String) -> Bool {
+        guard previous.count >= 8, !next.isEmpty, next.count * 2 <= previous.count else { return false }
+        return previous.first != next.first
     }
 }

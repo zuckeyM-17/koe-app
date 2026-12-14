@@ -6,19 +6,37 @@ import Carbon.HIToolbox
 final class HotKeys {
     static let shared = HotKeys()
 
-    private var handlers: [UInt32: (_ pressed: Bool) -> Void] = [:]
+    typealias Handler = (_ pressed: Bool) -> Void
+
+    private var handlers: [UInt32: Handler] = [:]
+    private var refs: [UInt32: EventHotKeyRef] = [:]
     private var installed = false
 
+    /// 同じ id の登録があれば置き換える。
     /// 登録できなかった（他のアプリが同じ組み合わせを使っている等）場合は false。
     @discardableResult
-    func register(id: UInt32, keyCode: Int, modifiers: Int, handler: @escaping (_ pressed: Bool) -> Void) -> Bool {
+    func register(id: UInt32, keyCode: Int, modifiers: Int, handler: @escaping Handler) -> Bool {
         installHandlerIfNeeded()
+        unregister(id: id)
+
         var ref: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: OSType(0x4B4F_4521), id: id) // "KOE!"
         let status = RegisterEventHotKey(UInt32(keyCode), UInt32(modifiers), hotKeyID, GetApplicationEventTarget(), 0, &ref)
-        guard status == noErr else { return false }
+        guard status == noErr, let ref else { return false }
+        refs[id] = ref
         handlers[id] = handler
         return true
+    }
+
+    func unregister(id: UInt32) {
+        if let ref = refs.removeValue(forKey: id) {
+            UnregisterEventHotKey(ref)
+        }
+        handlers[id] = nil
+    }
+
+    func unregisterAll() {
+        for id in Array(refs.keys) { unregister(id: id) }
     }
 
     private func installHandlerIfNeeded() {
