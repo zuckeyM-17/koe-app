@@ -39,6 +39,13 @@ Mac のメニューバーに常駐する音声入力アプリ。話した内容�
 open dist/Koe.app
 ```
 
+アプリケーションフォルダに置く場合は、Koe を終了してから次を実行する。Spotlight から起動でき、ログイン時の自動起動（設定 > ショートカット > 起動）も登録できる。
+
+```bash
+./build-app.sh --install
+open /Applications/Koe.app
+```
+
 初回にマイク・音声認識・アクセシビリティの許可を求められる。アクセシビリティは自動貼り付け（⌘V の送信）に使い、許可しない場合はクリップボードへのコピーだけ行う。
 
 ### 許可をビルド後も残す
@@ -56,6 +63,14 @@ tccutil reset Accessibility local.koe
 ```
 
 そのあと Koe を起動し、システム設定 > プライバシーとセキュリティ > アクセシビリティ で Koe をオンにする（一覧になければ `dist/Koe.app` をドラッグして追加する）。
+
+### アイコンを作り直す
+
+アイコンは `Resources/AppIcon.icns` に入っている。意匠（`scripts/make-icon.swift`）を変えたときは、次で作り直す。
+
+```bash
+./scripts/make-icon.sh
+```
 
 ## 構成
 

@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Koe.app を dist/ に組み立てる。使い方: ./build-app.sh
+# Koe.app を dist/ に組み立てる。使い方: ./build-app.sh [--install]
+#   --install: 組み立てたあと、/Applications/Koe.app に置き換える
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -13,6 +14,8 @@ command rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp "$bin_dir/Koe" "$app/Contents/MacOS/Koe"
 cp Info.plist "$app/Contents/Info.plist"
+mkdir -p "$app/Contents/Resources"
+cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 
 # 固定の証明書があればそれで署名する。ビルドし直しても同じアプリと見なされ、
 # アクセシビリティなどの許可が残る（証明書は ./setup-signing.sh で作る）。
@@ -25,3 +28,15 @@ else
     echo "      ./setup-signing.sh を 1 回実行すると、次回から許可が残ります。"
 fi
 echo "できました: $PWD/$app"
+
+if [[ "${1:-}" == "--install" ]]; then
+    installed="/Applications/Koe.app"
+    if pgrep -x Koe >/dev/null; then
+        echo "Koe が起動中です。終了してからもう一度実行してください。" >&2
+        exit 1
+    fi
+    command rm -rf "$installed"
+    # 署名を保ったまま複製する
+    ditto "$app" "$installed"
+    echo "置きました: $installed"
+fi

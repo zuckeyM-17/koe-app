@@ -1,5 +1,6 @@
 import AppKit
 import KoeCore
+import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
@@ -101,6 +102,15 @@ private struct ShortcutsTab: View {
             }
 
             Section {
+                LaunchAtLoginToggle()
+            } header: {
+                Text("起動")
+            } footer: {
+                Text("アプリの置き場所を変えたり作り直したりすると、登録が外れることがあります。アプリケーションフォルダに置いてから有効にしてください。")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
                 Toggle("「改行」と話すと改行する", isOn: $state.voiceCommandsEnabled)
             } header: {
                 Text("音声での指示")
@@ -110,6 +120,37 @@ private struct ShortcutsTab: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// ログイン時に自動で起動するかどうか。登録は macOS が持つので、アプリ側には保存しない。
+private struct LaunchAtLoginToggle: View {
+    @State private var isEnabled = SMAppService.mainApp.status == .enabled
+    @State private var errorMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("ログイン時に Koe を起動する", isOn: Binding(get: { isEnabled }, set: set))
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .onAppear { isEnabled = SMAppService.mainApp.status == .enabled }
+    }
+
+    private func set(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = "切り替えられませんでした: \(error.localizedDescription)"
+        }
+        // 実際に登録された状態を表示する（システム設定側で止められている場合などは有効にならない）
+        isEnabled = SMAppService.mainApp.status == .enabled
     }
 }
 

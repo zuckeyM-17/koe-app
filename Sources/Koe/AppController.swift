@@ -38,7 +38,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.mainMenu = Self.makeMainMenu()
         menu.delegate = self
         statusItem.menu = menu
-        setIcon("mic")
+        setIcon(.idle)
 
         state.onHotKeysChanged = { [weak self] in self?.registerHotKeys() }
         state.onHotKeyCaptureChanged = { [weak self] isCapturing in
@@ -147,7 +147,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSLog("Koe: 録音開始まで %.0f ms", (ProcessInfo.processInfo.systemUptime - startedAt) * 1000)
         activeDictionary = dictionary
         partialText = ""
-        setIcon("mic.fill")
+        setIcon(.recording)
         // 録音中だけ esc を取りやめ、Tab を Markdown での確定に使う。その間、他のアプリにはこの 2 つのキーが届かない
         HotKeys.shared.register(id: Self.cancelHotKeyID, keyCode: Self.escapeKeyCode, modifiers: 0) { [weak self] pressed in
             if pressed { self?.cancelRecording() }
@@ -173,8 +173,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateRecordingHUD() {
         // 末尾に入力位置の印を付ける。改行した直後でも、次の行で待っていることが見える
+        // マイクが動き出す前や、ヘッドセットの接続が切り替わっている間は、まだ話せないので「準備中」と見せる
         hud.show(
-            "● 録音中  \(AudioLevel.meter(level: recorder.level))",
+            (recorder.isReady ? "● 録音中  \(AudioLevel.meter(level: recorder.level))" : "準備中…")
+                + (recorder.inputDeviceName.map { "  \($0)" } ?? ""),
             body: applyingVoiceCommands(partialText) + Self.cursor,
             actions: [
                 HUD.Action(title: "Markdown（Tab）") { [weak self] in self?.finishFromRecordingControl(.markdown) },
@@ -192,7 +194,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stopCapturing()
         transcriber.cancel()
         toggle.reset()
-        setIcon("mic")
+        setIcon(.idle)
         hud.flash("取りやめました")
     }
 
@@ -209,11 +211,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dictionary = activeDictionary
 
         isProcessing = true
-        setIcon("ellipsis.circle")
+        setIcon(.processing)
         Task {
             await process(mode: mode, dictionary: dictionary)
             isProcessing = false
-            setIcon("mic")
+            setIcon(.idle)
         }
     }
 
@@ -259,8 +261,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - メニュー
 
-    private func setIcon(_ symbol: String) {
-        statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Koe")
+    private func setIcon(_ state: StatusIcon.State) {
+        StatusIcon.apply(state, to: statusItem.button)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {

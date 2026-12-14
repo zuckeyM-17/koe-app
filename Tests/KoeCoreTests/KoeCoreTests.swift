@@ -372,4 +372,27 @@ final class TranscriptRestartTests: XCTestCase {
         accumulator.update(text: "今日は良い", endsSegment: false) // 縮んでも書き出しは同じ
         XCTAssertEqual(accumulator.text, "今日は良い")
     }
+
+    // MARK: - InputReadiness
+
+    func testInputIsNotReadyUntilAudioArrives() {
+        XCTAssertFalse(InputReadiness.isReady(hasAudio: false, expectsSwitch: false, hasSwitched: false, elapsed: 5))
+    }
+
+    func testWiredInputIsReadyAsSoonAsAudioArrives() {
+        XCTAssertTrue(InputReadiness.isReady(hasAudio: true, expectsSwitch: false, hasSwitched: false, elapsed: 0))
+    }
+
+    func testBluetoothInputWaitsForTheSwitch() {
+        XCTAssertFalse(InputReadiness.isReady(hasAudio: true, expectsSwitch: true, hasSwitched: false, elapsed: 0.3))
+        XCTAssertTrue(InputReadiness.isReady(hasAudio: true, expectsSwitch: true, hasSwitched: true, elapsed: 0.3))
+    }
+
+    func testBluetoothInputIsNotReadyRightAfterTheSwitchUntilAudioArrives() {
+        XCTAssertFalse(InputReadiness.isReady(hasAudio: false, expectsSwitch: true, hasSwitched: true, elapsed: 0.4))
+    }
+
+    func testBluetoothInputBecomesReadyWhenNoSwitchHappens() {
+        XCTAssertTrue(InputReadiness.isReady(hasAudio: true, expectsSwitch: true, hasSwitched: false, elapsed: InputReadiness.settleSeconds))
+    }
 }
