@@ -78,3 +78,7 @@ tccutil reset Accessibility local.koe
 - `Sources/Koe`: 録音、ホットキー、音声認識、貼り付け、表示、設定画面。
 
 音声認識は `SFSpeechRecognizer` をオンデバイス認識に限定して使う。Mac 内で認識できない場合は、音声を外部に送らずエラーを表示する。
+
+## ライセンス
+
+[MIT License](LICENSE)
