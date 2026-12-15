@@ -80,10 +80,18 @@ final class Recorder {
     private func startEngine() throws {
         guard let onBuffer else { return }
         setHasAudio(false)
+        // マイクが 1 つもないと、エンジンは実在しない形式を返し、取り込みの開始で例外を投げる。
+        // Swift では受け止められず「準備中…」のまま固まるので、先に確かめる
+        guard let device = Self.defaultInputDevice() else {
+            throw KoeError("マイクが見つかりません。マイクをつないでください")
+        }
         engine = AVAudioEngine()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else {
+        let hardwareFormat = input.inputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0,
+              hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0
+        else {
             throw KoeError("マイクを開けません（入力デバイスを確認してください）")
         }
         let deliveryFormat = self.deliveryFormat ?? format
@@ -109,9 +117,8 @@ final class Recorder {
         }
         engine.prepare()
         try engine.start()
-        let device = Self.defaultInputDevice()
-        inputDeviceName = device?.name
-        isBluetooth = device?.isBluetooth ?? false
+        inputDeviceName = device.name
+        isBluetooth = device.isBluetooth
     }
 
     /// Mac の既定の入力デバイスの名前と、Bluetooth でつながっているか。
