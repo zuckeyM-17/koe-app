@@ -17,12 +17,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var partialText = ""
     private var isProcessing = false
     private var levelTimer: Timer?
+    /// Markdown の整え方を選んでいる間だけ値を持つ。先頭の nil は標準。
+    private var presetChoices: [MarkdownPreset?] = []
+    private var presetCursor: ChoiceCursor?
     private static let cursor = "▍"
     private static let mainHotKeyID: UInt32 = 1
     private static let cancelHotKeyID: UInt32 = 100
     private static let markdownHotKeyID: UInt32 = 101
     private static let escapeKeyCode = 53
     private static let tabKeyCode = 48
+    private static let upHotKeyID: UInt32 = 102
+    private static let downHotKeyID: UInt32 = 103
+    private static let returnHotKeyID: UInt32 = 104
+    private static let upKeyCode = 126
+    private static let downKeyCode = 125
+    private static let returnKeyCode = 36
 
     override init() {
         let supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -120,6 +129,69 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         finishRecording(mode)
     }
 
+    // MARK: - Markdown の整え方を選ぶ
+
+    /// 録音中の Tab。登録した指示がなければそのまま標準で確定し、あれば一覧を出して選ばせる。
+    private func handleMarkdownKey() {
+        guard toggle.isRecording else { return }
+        if presetCursor != nil {
+            movePresetSelection(down: true) // 一覧を出したあとの Tab は、次の候補へ進む
+            return
+        }
+        let presets = state.presets
+        guard !presets.isEmpty else {
+            finishFromRecordingControl(.markdown(nil))
+            return
+        }
+        presetChoices = [nil] + presets
+        let last = state.lastPresetID.flatMap { id in presets.firstIndex { $0.id == id } }
+        presetCursor = ChoiceCursor(count: presetChoices.count, index: last.map { $0 + 1 } ?? 0)
+        // 選んでいる間だけ ↑ ↓ Return を受け取る。その間、他のアプリにはこれらのキーが届かない
+        HotKeys.shared.register(id: Self.upHotKeyID, keyCode: Self.upKeyCode, modifiers: 0) { [weak self] pressed in
+            if pressed { self?.movePresetSelection(down: false) }
+        }
+        HotKeys.shared.register(id: Self.downHotKeyID, keyCode: Self.downKeyCode, modifiers: 0) { [weak self] pressed in
+            if pressed { self?.movePresetSelection(down: true) }
+        }
+        HotKeys.shared.register(id: Self.returnHotKeyID, keyCode: Self.returnKeyCode, modifiers: 0) { [weak self] pressed in
+            if pressed { self?.confirmPresetSelection() }
+        }
+        updateRecordingHUD()
+    }
+
+    private func movePresetSelection(down: Bool) {
+        guard presetCursor != nil else { return }
+        if down { presetCursor?.moveDown() } else { presetCursor?.moveUp() }
+        updateRecordingHUD()
+    }
+
+    private func confirmPresetSelection() {
+        guard let cursor = presetCursor, presetChoices.indices.contains(cursor.index) else { return }
+        let preset = presetChoices[cursor.index]
+        state.lastPresetID = preset?.id
+        finishFromRecordingControl(.markdown(preset))
+    }
+
+    /// 一覧を閉じて録音に戻る。
+    private func closePresetPicker() {
+        guard presetCursor != nil else { return }
+        presetCursor = nil
+        presetChoices = []
+        for id in [Self.upHotKeyID, Self.downHotKeyID, Self.returnHotKeyID] {
+            HotKeys.shared.unregister(id: id)
+        }
+    }
+
+    /// 録音中の esc。一覧を出していれば閉じるだけにし、そうでなければ録音を取りやめる。
+    private func handleEscapeKey() {
+        if presetCursor != nil {
+            closePresetPicker()
+            updateRecordingHUD()
+        } else {
+            cancelRecording()
+        }
+    }
+
     // MARK: - 録音
 
     private func beginRecording() {
@@ -150,10 +222,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setIcon(.recording)
         // 録音中だけ esc を取りやめ、Tab を Markdown での確定に使う。その間、他のアプリにはこの 2 つのキーが届かない
         HotKeys.shared.register(id: Self.cancelHotKeyID, keyCode: Self.escapeKeyCode, modifiers: 0) { [weak self] pressed in
-            if pressed { self?.cancelRecording() }
+            if pressed { self?.handleEscapeKey() }
         }
         HotKeys.shared.register(id: Self.markdownHotKeyID, keyCode: Self.tabKeyCode, modifiers: 0) { [weak self] pressed in
-            if pressed { self?.finishFromRecordingControl(.markdown) }
+            if pressed { self?.handleMarkdownKey() }
         }
         updateRecordingHUD()
         levelTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -172,6 +244,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateRecordingHUD() {
+        if let cursor = presetCursor {
+            hud.show(
+                "Markdown の整え方（↑↓ で選択 ・ Enter で確定）",
+                body: ChoiceCursor.listText(presetChoices.map { $0?.displayName ?? "標準" }, selected: cursor.index),
+                actions: [
+                    HUD.Action(title: "確定（Enter）") { [weak self] in self?.confirmPresetSelection() },
+                    HUD.Action(title: "戻る（esc）") { [weak self] in self?.handleEscapeKey() },
+                ],
+                highlightedLine: cursor.index
+            )
+            return
+        }
         // 末尾に入力位置の印を付ける。改行した直後でも、次の行で待っていることが見える
         // マイクが動き出す前や、ヘッドセットの接続が切り替わっている間は、まだ話せないので「準備中」と見せる
         hud.show(
@@ -179,7 +263,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 + (recorder.inputDeviceName.map { "  \($0)" } ?? ""),
             body: applyingVoiceCommands(partialText) + Self.cursor,
             actions: [
-                HUD.Action(title: "Markdown（Tab）") { [weak self] in self?.finishFromRecordingControl(.markdown) },
+                HUD.Action(title: "Markdown（Tab）") { [weak self] in self?.handleMarkdownKey() },
             ]
         )
     }
@@ -199,6 +283,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func stopCapturing() {
+        closePresetPicker()
         HotKeys.shared.unregister(id: Self.cancelHotKeyID)
         HotKeys.shared.unregister(id: Self.markdownHotKeyID)
         levelTimer?.invalidate()
@@ -237,10 +322,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         var text = transcript
         var notice: String?
-        if mode == .markdown {
-            hud.show("Markdown に整理中…", body: transcript)
+        if case let .markdown(preset) = mode {
+            hud.show(preset.map { "「\($0.displayName)」で整理中…" } ?? "Markdown に整理中…", body: transcript)
             do {
-                text = try await MarkdownFormatter.format(transcript: transcript, terms: dictionary.terms)
+                text = try await MarkdownFormatter.format(transcript: transcript, terms: dictionary.terms, instructions: preset?.instructions)
                 // 内容は記録しない。どの段階で文が減ったかを後から切り分けるための文字数だけ残す
                 NSLog("Koe: Markdown 整理 %ld 文字 → %ld 文字", transcript.count, text.count)
             } catch {
@@ -274,6 +359,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let suffix = state.hotKeyFailed ? "（登録できません。重複しています）" : ""
         menu.addItem(disabled("\(state.hotKey.displayString)  音声入力の開始と確定\(suffix)"))
         menu.addItem(disabled("録音中: Tab で Markdown にまとめて確定 ／ esc で取りやめ"))
+        if !state.presets.isEmpty {
+            menu.addItem(disabled("Tab のあと: ↑↓ で整え方を選び、Enter で確定"))
+        }
         menu.addItem(.separator())
 
         let recent = state.history.entries.prefix(10)

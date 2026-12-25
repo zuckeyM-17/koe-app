@@ -71,7 +71,8 @@ final class HUD {
     }
 
     /// 消すまで出し続ける。`body` があれば状態の下に全文を、`actions` があれば最下段にボタンを表示する。
-    func show(_ status: String, body: String = "", actions: [Action] = []) {
+    /// `highlightedLine` を渡すと、本文を選択肢の一覧として扱い、その行だけを目立たせて見える位置へ送る。
+    func show(_ status: String, body: String = "", actions: [Action] = [], highlightedLine: Int? = nil) {
         hideTask?.cancel()
         setActions(actions)
         statusLabel.stringValue = status
@@ -84,10 +85,14 @@ final class HUD {
         } else {
             width = min(Self.bodyWidth, screen.width - 80)
         }
+        highlightRange = nil
         if !body.isEmpty {
             let textWidth = width - Self.padding * 2
             textView.frame.size.width = textWidth
             textView.string = body
+            let highlight = highlightedLine.flatMap { Self.lineRange($0, in: body) }
+            styleBody(highlight: highlight, dimsOthers: highlightedLine != nil)
+            highlightRange = highlight
             if let container = textView.textContainer, let layout = textView.layoutManager {
                 layout.ensureLayout(for: container)
                 bodyHeight = min(ceil(layout.usedRect(for: container).height), Self.maxBodyHeight)
@@ -107,10 +112,35 @@ final class HUD {
         scrollView.isHidden = body.isEmpty
         if !body.isEmpty {
             scrollView.frame = NSRect(x: Self.padding, y: Self.padding + footer, width: width - Self.padding * 2, height: bodyHeight)
-            textView.scrollToEndOfDocument(nil) // 収まらない分は末尾を見せる
+            if let highlightRange {
+                textView.scrollRangeToVisible(highlightRange)
+            } else {
+                textView.scrollToEndOfDocument(nil) // 収まらない分は末尾を見せる
+            }
         }
         layoutButtons(width: width)
         panel.orderFrontRegardless()
+    }
+
+    private var highlightRange: NSRange?
+
+    private func styleBody(highlight: NSRange?, dimsOthers: Bool) {
+        guard let storage = textView.textStorage else { return }
+        let font = NSFont.systemFont(ofSize: 15)
+        storage.setAttributes(
+            [.font: font, .foregroundColor: dimsOthers ? NSColor.secondaryLabelColor : NSColor.labelColor],
+            range: NSRange(location: 0, length: storage.length)
+        )
+        if let highlight {
+            storage.addAttributes([.font: NSFont.systemFont(ofSize: 15, weight: .semibold), .foregroundColor: NSColor.labelColor], range: highlight)
+        }
+    }
+
+    private static func lineRange(_ line: Int, in text: String) -> NSRange? {
+        let lines = text.components(separatedBy: "\n")
+        guard lines.indices.contains(line) else { return nil }
+        let location = lines[..<line].reduce(0) { $0 + ($1 as NSString).length + 1 }
+        return NSRange(location: location, length: (lines[line] as NSString).length)
     }
 
     /// ボタンは題名が変わったときだけ作り直す（録音中は毎秒何度も呼ばれるため）。

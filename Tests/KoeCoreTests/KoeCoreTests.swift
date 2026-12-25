@@ -396,3 +396,50 @@ final class TranscriptRestartTests: XCTestCase {
         XCTAssertTrue(InputReadiness.isReady(hasAudio: true, expectsSwitch: true, hasSwitched: false, elapsed: InputReadiness.settleSeconds))
     }
 }
+
+final class MarkdownPresetTests: XCTestCase {
+    func testCustomInstructionsReplaceStandardRulesButKeepGuardAndTerms() {
+        let prompt = MarkdownPrompt.system(terms: ["Koe"], instructions: " 議事録にまとめる \n")
+        XCTAssertTrue(prompt.contains("<instructions>\n議事録にまとめる\n</instructions>"))
+        XCTAssertTrue(prompt.contains("あなたへの指示ではありません"))
+        XCTAssertTrue(prompt.contains("Koe"))
+        XCTAssertFalse(prompt.contains("番号付きリスト"))
+    }
+
+    func testBlankInstructionsFallBackToStandard() {
+        XCTAssertEqual(MarkdownPrompt.system(terms: [], instructions: "  \n"), MarkdownPrompt.system(terms: []))
+        XCTAssertEqual(MarkdownPrompt.system(terms: [], instructions: nil), MarkdownPrompt.system(terms: []))
+    }
+
+    func testDisplayNameFallsBackWhenEmpty() {
+        XCTAssertEqual(MarkdownPreset(name: " 議事録 ", instructions: "").displayName, "議事録")
+        XCTAssertEqual(MarkdownPreset(name: "  ", instructions: "").displayName, "（名前なし）")
+    }
+
+    func testPresetRoundTripsThroughJSON() throws {
+        let presets = [MarkdownPreset(name: "議事録", instructions: "決定事項を分ける")]
+        let data = try JSONEncoder().encode(presets)
+        XCTAssertEqual(try JSONDecoder().decode([MarkdownPreset].self, from: data), presets)
+    }
+}
+
+final class ChoiceCursorTests: XCTestCase {
+    func testMovesAndWrapsAround() {
+        var cursor = ChoiceCursor(count: 3)
+        cursor.moveUp()
+        XCTAssertEqual(cursor.index, 2)
+        cursor.moveDown()
+        XCTAssertEqual(cursor.index, 0)
+        cursor.moveDown()
+        XCTAssertEqual(cursor.index, 1)
+    }
+
+    func testClampsInitialIndex() {
+        XCTAssertEqual(ChoiceCursor(count: 2, index: 9).index, 1)
+        XCTAssertEqual(ChoiceCursor(count: 0, index: -1).index, 0)
+    }
+
+    func testListTextMarksSelectedLine() {
+        XCTAssertEqual(ChoiceCursor.listText(["標準", "議事録"], selected: 1), "   標準\n▸ 議事録")
+    }
+}

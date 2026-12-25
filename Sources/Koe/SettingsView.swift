@@ -11,6 +11,9 @@ struct SettingsView: View {
             DictionaryTab()
                 .tabItem { Label("辞書", systemImage: "character.book.closed") }
                 .tag(SettingsTab.dictionary)
+            PromptsTab()
+                .tabItem { Label("プロンプト", systemImage: "text.badge.star") }
+                .tag(SettingsTab.prompts)
             ShortcutsTab()
                 .tabItem { Label("ショートカット", systemImage: "keyboard") }
                 .tag(SettingsTab.shortcuts)
@@ -73,6 +76,88 @@ private struct DictionaryTab: View {
     }
 }
 
+// MARK: - プロンプト
+
+private struct PromptsTab: View {
+    @EnvironmentObject private var state: AppState
+    @State private var selection: UUID?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Markdown にまとめるときの指示を登録できます。登録があると、録音中に Tab を押したあと ↑↓ で選び、Enter で確定します。一覧の先頭には、いつも「標準」が出ます。")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    List(selection: $selection) {
+                        ForEach(state.presets) { preset in
+                            Text(preset.displayName).tag(preset.id)
+                        }
+                        .onMove { state.movePresets(from: $0, to: $1) }
+                    }
+                    HStack(spacing: 4) {
+                        Button {
+                            selection = state.addPreset().id
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                        .help("プロンプトを追加")
+                        Button {
+                            if let selection { remove(selection) }
+                        } label: {
+                            Image(systemName: "minus")
+                        }
+                        .disabled(selected == nil)
+                        .help("選んだプロンプトを削除")
+                    }
+                }
+                .frame(width: 170)
+
+                if let preset = selected {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("名前", text: binding(preset.id, \.name))
+                            .textFieldStyle(.roundedBorder)
+                        TextEditor(text: binding(preset.id, \.instructions))
+                            .font(.body)
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                        Text("ここに書いた指示を、標準の整え方の代わりに使います（例: 「議事録の形にまとめる。決定事項と宿題を分ける」）。空のままなら標準と同じです。辞書の語は、どの指示でも使われます。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text(state.presets.isEmpty ? "＋ を押してプロンプトを追加します" : "左の一覧から選ぶと編集できます")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+        .onAppear {
+            if selected == nil { selection = state.presets.first?.id }
+        }
+    }
+
+    private var selected: MarkdownPreset? {
+        state.presets.first { $0.id == selection }
+    }
+
+    private func remove(_ id: UUID) {
+        let index = state.presets.firstIndex { $0.id == id }
+        state.removePreset(id: id)
+        // 消した位置の隣を選び直す
+        selection = index.flatMap { state.presets.indices.contains($0) ? state.presets[$0].id : state.presets.last?.id }
+    }
+
+    private func binding(_ id: UUID, _ keyPath: WritableKeyPath<MarkdownPreset, String>) -> Binding<String> {
+        Binding(
+            get: { state.presets.first { $0.id == id }?[keyPath: keyPath] ?? "" },
+            set: { value in state.updatePreset(id: id) { $0[keyPath: keyPath] = value } }
+        )
+    }
+}
+
 // MARK: - ショートカット
 
 private struct ShortcutsTab: View {
@@ -97,7 +182,7 @@ private struct ShortcutsTab: View {
             } header: {
                 Text("ショートカットキー")
             } footer: {
-                Text("押すと録音を始め、もう一度押すと確定します。録音中は Tab で Markdown にまとめて確定、esc で取りやめます。")
+                Text("押すと録音を始め、もう一度押すと確定します。録音中は Tab で Markdown にまとめて確定、esc で取りやめます。プロンプトを登録してあるときは、Tab のあと ↑↓ で選んで Enter で確定します（esc で録音に戻ります）。")
                     .foregroundStyle(.secondary)
             }
 
