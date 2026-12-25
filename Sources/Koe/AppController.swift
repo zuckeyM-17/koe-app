@@ -325,7 +325,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if case let .markdown(preset) = mode {
             hud.show(preset.map { "「\($0.displayName)」で整理中…" } ?? "Markdown に整理中…", body: transcript)
             do {
-                text = try await MarkdownFormatter.format(transcript: transcript, terms: dictionary.terms, instructions: preset?.instructions)
+                text = try await MarkdownFormatter.format(transcript: transcript, terms: dictionary.entries, instructions: preset?.instructions)
                 // 内容は記録しない。どの段階で文が減ったかを後から切り分けるための文字数だけ残す
                 NSLog("Koe: Markdown 整理 %ld 文字 → %ld 文字", transcript.count, text.count)
             } catch {

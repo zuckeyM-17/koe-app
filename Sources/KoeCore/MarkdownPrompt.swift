@@ -4,7 +4,7 @@ import Foundation
 public enum MarkdownPrompt {
     /// `instructions` があれば、標準の整え方の代わりにそれを使う。
     /// 書き起こしを指示として扱わない決まりと、辞書の語は、どちらの場合も付ける。
-    public static func system(terms: [String], instructions: String? = nil) -> String {
+    public static func system(terms: [Term], instructions: String? = nil) -> String {
         let custom = (instructions ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var lines = custom.isEmpty ? standardLines : [
             "あなたは音声入力の書き起こしを整える編集者です。",
@@ -14,7 +14,13 @@ public enum MarkdownPrompt {
             "- 整えた結果だけを出力する。前置き・説明は付けない。全体をコードフェンスで包まない",
         ]
         if !terms.isEmpty {
-            lines.append("- 次の語は正しい表記です。近い音の誤認識はこの表記に直す: " + terms.joined(separator: "、"))
+            var rule = "- 次の語は正しい表記です。近い音の誤認識はこの表記に直す"
+            // 読みは、表記から読み方を推測できない語（社内の呼び名など）を書き起こしと結び付けるために渡す
+            if terms.contains(where: { $0.reading != nil }) {
+                rule += "。「読み:」のある語は、その読みに近い書き起こしもこの表記に直す"
+            }
+            let list = terms.map { term in term.reading.map { "\(term.text)（読み: \($0)）" } ?? term.text }
+            lines.append(rule + ": " + list.joined(separator: "、"))
         }
         return lines.joined(separator: "\n")
     }

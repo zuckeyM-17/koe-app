@@ -31,10 +31,11 @@ struct SettingsView: View {
 private struct DictionaryTab: View {
     @EnvironmentObject private var state: AppState
     @State private var newTerm = ""
+    @State private var newReading = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("固有名詞や専門用語を登録すると、認識のヒントと Markdown まとめの表記に使われます。")
+            Text("固有名詞や専門用語を登録すると、認識のヒントと Markdown まとめの表記に使われます。読み方が表記から分かりにくい語には読みを添えられます。読みは Markdown まとめでだけ使われます。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -42,28 +43,35 @@ private struct DictionaryTab: View {
                 TextField("登録する単語", text: $newTerm)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(add)
+                TextField("読み（任意）", text: $newReading)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 160)
+                    .onSubmit(add)
                 Button("追加", action: add)
                     .disabled(newTerm.trimmingCharacters(in: .whitespaces).isEmpty)
             }
 
-            if state.dictionary.terms.isEmpty {
+            if state.dictionary.entries.isEmpty {
                 Spacer()
                 Text("まだ単語が登録されていません")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
                 Spacer()
             } else {
-                List(state.dictionary.terms, id: \.self) { term in
+                List(state.dictionary.entries, id: \.text) { term in
                     HStack {
-                        Text(term)
+                        Text(term.text)
+                        if let reading = term.reading {
+                            Text(reading).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Button {
-                            state.removeTerm(term)
+                            state.removeTerm(term.text)
                         } label: {
                             Image(systemName: "trash")
                         }
                         .buttonStyle(.borderless)
-                        .help("「\(term)」を削除")
+                        .help("「\(term.text)」を削除")
                     }
                 }
             }
@@ -71,8 +79,9 @@ private struct DictionaryTab: View {
     }
 
     private func add() {
-        state.addTerm(newTerm)
+        state.addTerm(newTerm, reading: newReading)
         newTerm = ""
+        newReading = ""
     }
 }
 

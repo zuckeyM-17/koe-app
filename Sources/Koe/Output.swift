@@ -36,7 +36,7 @@ enum Paster {
 
 /// 書き起こしを claude CLI に渡して Markdown に整理する。
 enum MarkdownFormatter {
-    static func format(transcript: String, terms: [String], instructions: String? = nil) async throws -> String {
+    static func format(transcript: String, terms: [Term], instructions: String? = nil) async throws -> String {
         let home = NSHomeDirectory()
         guard let executable = ClaudeCLI.candidatePaths(home: home).first(where: FileManager.default.isExecutableFile(atPath:)) else {
             throw KoeError("claude コマンドが見つかりません")

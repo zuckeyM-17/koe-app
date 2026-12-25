@@ -60,8 +60,8 @@ final class AppState: ObservableObject {
 
     // MARK: - 辞書
 
-    func addTerm(_ term: String) {
-        setDictionary(dictionary.adding(term))
+    func addTerm(_ term: String, reading: String = "") {
+        setDictionary(dictionary.adding(term, reading: reading))
     }
 
     func removeTerm(_ term: String) {
